@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- macOS arm64 Launcher 新增「本地 QwenASR（Beta）」：在用户 Application Support 中安装独立 Python 3.12 运行环境，并把固定 revision 的 Qwen3-ASR 0.6B 与 Forced Aligner 下载到 Hugging Face 标准共享缓存；也可配置独立的私有 Hub 缓存或手动模型目录。下载支持取消、重试续传和重新扫描。模型准备完成后的转写强制离线，不读取 API Key，也不会回退到云端。
+- 新增 `generate_subtitle_local.py`，支持 `--model-path`、`--forced-aligner-path`、`--device auto|mps|cpu` 与 `--math-mode`，并复用现有 FFmpeg、切句、SRT、`.mosp`、波形和编辑器链路。
+- 新增默认关闭的口述数学增强：保守格式化明确口述的运算符、等式/不等式、幂、根号、简单分数、括号、下标和常见希腊字母，同时保持时间戳 items 与字幕文本可拼接。
+
+### Changed
+
+- macOS arm64 包内附带独立的 `uv` bootstrap 与本地转写脚本，但不捆绑 Torch、QwenASR Python 包或模型权重；Windows 打包版继续只提供现有云端能力，源码环境可通过 `uv sync --extra local` 启用本地 CLI。
+
 ## [1.3.1] - 2026-08-10
 
 ### Added

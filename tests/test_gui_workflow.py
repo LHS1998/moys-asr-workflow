@@ -498,10 +498,50 @@ class GuiWorkflowTests(unittest.TestCase):
             "clip.qwen3-asr-api.srt",
         )
         self.assertEqual(default_srt_path(Path("clip.mp4"), provider="soniox").name, "clip.soniox.srt")
+        self.assertEqual(default_srt_path(Path("clip.mp4"), provider="local").name, "clip.qwen-asr-local.srt")
         self.assertEqual(
             default_srt_path(Path("clip.mp4"), test_run=True).name,
             "clip.qwen-audio-test.srt",
         )
+
+    def test_local_command_uses_managed_python_paths_device_and_math_mode(self) -> None:
+        request = TranscriptionRequest(
+            media_path=self.media_path,
+            srt_path=self.srt_path,
+            provider="local",
+            model="qwen3-asr-local",
+            local_model_path="/models/qwen",
+            local_aligner_path="/models/aligner",
+            local_device="mps",
+            local_math_mode=True,
+            runtime_python="/runtime/bin/python",
+        )
+
+        command = build_transcribe_command(request, executable="MAW", frozen=True)
+
+        self.assertEqual(command[0], "/runtime/bin/python")
+        self.assertIn("local-runtime/generate_subtitle_local.py", command[1])
+        self.assertEqual(command[command.index("--model-path") + 1], "/models/qwen")
+        self.assertEqual(command[command.index("--forced-aligner-path") + 1], "/models/aligner")
+        self.assertEqual(command[command.index("--device") + 1], "mps")
+        self.assertIn("--math-mode", command)
+        self.assertNotIn("--debug-raw", command)
+
+    def test_local_child_environment_is_offline_and_drops_all_api_keys(self) -> None:
+        env = _child_environment({
+            "DASHSCOPE_API_KEY": "qwen-secret",
+            "DASHSCOPE_WORKSPACE_ID": "workspace",
+            "SONIOX_API_KEY": "soniox-secret",
+            "PYTORCH_ENABLE_MPS_FALLBACK": "1",
+        }, "ignored", "ignored", "local", "/private/hf-hub")
+
+        self.assertEqual(env["HF_HUB_CACHE"], "/private/hf-hub")
+        self.assertEqual(env["HF_HUB_OFFLINE"], "1")
+        self.assertEqual(env["TRANSFORMERS_OFFLINE"], "1")
+        self.assertNotIn("DASHSCOPE_API_KEY", env)
+        self.assertNotIn("DASHSCOPE_WORKSPACE_ID", env)
+        self.assertNotIn("SONIOX_API_KEY", env)
+        self.assertNotIn("PYTORCH_ENABLE_MPS_FALLBACK", env)
 
     def test_entrypoint_transcribe_soniox_help_dispatches_soniox_script(self) -> None:
         import maw_gui

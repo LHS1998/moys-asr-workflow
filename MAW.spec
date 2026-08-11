@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import platform
 import sys
 from pathlib import Path
 
@@ -15,6 +16,26 @@ datas = [
     (str(ROOT / "assets" / "maw.ico"), "assets"),
     (str(ROOT / "assets" / "show.webp"), "assets"),
 ]
+
+if sys.platform == "darwin" and platform.machine() == "arm64":
+    datas += [
+        (str(ROOT / "generate_subtitle_local.py"), "local-runtime"),
+        (str(ROOT / "generate_subtitle_qwen_api.py"), "local-runtime"),
+        (str(ROOT / "edit.py"), "local-runtime"),
+        (str(ROOT / "waveform.py"), "local-runtime"),
+        (str(ROOT / "maw" / "__init__.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "gui_config.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "gui_platform.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "local_asr.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "local_runtime.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "local_runtime_worker.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "media.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "project.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "project_preview.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "qwen_audio.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "speaker.py"), "local-runtime/maw"),
+        (str(ROOT / "maw" / "spoken_math.py"), "local-runtime/maw"),
+    ]
 
 excluded_runtime_paths = [
     ".env",
@@ -40,6 +61,17 @@ excluded_runtime_paths = [
     "ffprobe.exe",
 ]
 
+excluded_local_modules = [
+    "accelerate",
+    "huggingface_hub",
+    "qwen_asr",
+    "safetensors",
+    "tokenizers",
+    "torch",
+    "torchaudio",
+    "transformers",
+]
+
 a = Analysis(
     [str(ROOT / "maw_gui.py")],
     pathex=[str(ROOT), str(ROOT / "server-editor")],
@@ -54,13 +86,14 @@ a = Analysis(
         "maw.gui_web",
         "maw.gui_config",
         "maw.gui_workflow",
+        "maw.local_runtime",
         "maw.project",
         "maw.soniox",
     ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=excluded_runtime_paths,
+    excludes=excluded_runtime_paths + excluded_local_modules,
     noarchive=False,
     optimize=0,
 )

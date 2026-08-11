@@ -71,6 +71,29 @@ class PackagingContractTests(unittest.TestCase):
         self.assertIn(b"ic07", icon)
         self.assertIn(b"ic08", icon)
 
+    def test_macos_bundle_keeps_local_torch_outside_app_and_bundles_uv_and_scripts(self) -> None:
+        spec = read_text("MAW.spec")
+        workflow = read_text(".github/workflows/build-macos.yml")
+        pyproject = read_text("pyproject.toml")
+
+        for asset in (
+            "generate_subtitle_local.py",
+            "local_runtime_worker.py",
+            "local_asr.py",
+            "spoken_math.py",
+            "project_preview.py",
+        ):
+            self.assertIn(asset, spec)
+        for module in ("qwen_asr", "torch", "transformers", "huggingface_hub"):
+            self.assertIn(f'"{module}"', spec)
+        self.assertIn('"qwen-asr==0.0.6"', pyproject)
+        self.assertIn('"torch==2.13.0"', pyproject)
+        self.assertIn('"huggingface-hub==0.36.0"', pyproject)
+        self.assertIn('BootstrapDirectory="dist/MAW.app/Contents/MacOS/bootstrap"', workflow)
+        self.assertIn('cp "$(command -v uv)" "$BootstrapDirectory/uv"', workflow)
+        self.assertIn("file \"$BootstrapDirectory/uv\" | grep -q 'arm64'", workflow)
+        self.assertIn('if sys.platform == "darwin" and platform.machine() == "arm64":', spec)
+
     def test_macos_release_workflow_publishes_maw_archives_without_mose_or_checksums(self) -> None:
         """Given a macOS arm64 release, When packaging runs, Then only MAW app variants are uploaded."""
         workflow = read_text(".github/workflows/build-macos.yml")

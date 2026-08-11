@@ -264,6 +264,33 @@ class GuiConfigTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=True):
                 self.assertEqual(gui_config.api_key_for_provider("soniox", env_path), "file-soniox")
 
+    def test_local_qwen_provider_never_requires_or_reads_an_api_key(self) -> None:
+        provider = gui_config.provider_by_id("local")
+
+        self.assertEqual(provider.label, "本地 QwenASR（Beta）")
+        self.assertEqual(provider.kind, "local")
+        self.assertFalse(provider.requires_api_key)
+        self.assertEqual([model.id for model in provider.models], ["qwen3-asr-local"])
+        self.assertEqual(gui_config.api_key_for_provider("local", environ={"DASHSCOPE_API_KEY": "secret"}), "")
+
+    def test_effective_config_reads_local_qwen_paths_and_sanitizes_device(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            env_path = Path(temp_dir) / ".env"
+            env_path.write_text(
+                "MAW_LOCAL_QWEN_CACHE_DIR=/private/hf-hub\n"
+                "MAW_LOCAL_QWEN_MODEL_PATH=/models/qwen\n"
+                "MAW_LOCAL_QWEN_ALIGNER_PATH=/models/aligner\n"
+                "MAW_LOCAL_QWEN_DEVICE=mps\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=True):
+                config = gui_config.effective_config(env_path)
+
+            self.assertEqual(config.local_qwen_cache_dir, "/private/hf-hub")
+            self.assertEqual(config.local_qwen_model_path, "/models/qwen")
+            self.assertEqual(config.local_qwen_aligner_path, "/models/aligner")
+            self.assertEqual(config.local_qwen_device, "mps")
+
 
 if __name__ == "__main__":
     _ = unittest.main()

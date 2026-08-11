@@ -19,6 +19,7 @@ from typing import BinaryIO, Final, TextIO, final
 
 from maw.gui_config import QWEN_AUDIO_MODEL_ID, DEFAULT_MODEL_ID, DEFAULT_ENV_PATH, load_env
 from maw.gui_platform import asset_path
+from maw.local_runtime import model_environment
 from maw.qwen_audio import split_qwen_audio_hotwords
 
 
@@ -49,6 +50,12 @@ class TranscriptionRequest:
     ui_language: str = "zh"
     generate_html: bool = True
     debug_raw: bool = False
+    local_cache_dir: str = ""
+    local_model_path: str = ""
+    local_aligner_path: str = ""
+    local_device: str = "auto"
+    local_math_mode: bool = False
+    runtime_python: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +144,11 @@ def unique_output_path(srt_path: Path) -> Path:
         index += 1
 
 
-PROVIDER_SRT_TAGS: Final = {"qwen": ".qwen3-asr-api", "soniox": ".soniox"}
+PROVIDER_SRT_TAGS: Final = {
+    "qwen": ".qwen3-asr-api",
+    "soniox": ".soniox",
+    "local": ".qwen-asr-local",
+}
 
 
 def with_test_suffix(path: Path) -> Path:
@@ -174,17 +185,31 @@ def build_transcribe_command(
     exe = str(executable or sys.executable)
     is_frozen = bool(getattr(sys, "frozen", False) if frozen is None else frozen)
     is_soniox = request.provider == "soniox"
-    script_name = "generate_subtitle_soniox_api.py" if is_soniox else "generate_subtitle_qwen_api.py"
+    is_local = request.provider == "local"
+    if is_local:
+        script_name = "generate_subtitle_local.py"
+    else:
+        script_name = "generate_subtitle_soniox_api.py" if is_soniox else "generate_subtitle_qwen_api.py"
     script = Path(__file__).resolve().parents[1] / script_name
-    if is_frozen:
+    if is_local:
+        if is_frozen:
+            script = asset_path("local-runtime/generate_subtitle_local.py")
+        command = [request.runtime_python or exe, str(script)]
+    elif is_frozen:
         command = [exe, "--transcribe-soniox" if is_soniox else "--transcribe"]
     else:
         command = [exe, str(script)]
     command.append(str(request.media_path))
     command.extend(["--output", str(build_output_paths(request.srt_path).srt), "--json", "--no-html", "--with-waveform"])
-    if request.debug_raw:
+    if request.debug_raw and not is_local:
         command.append("--debug-raw")
-    if is_soniox:
+    if is_local:
+        _append_option(command, "--model-path", request.local_model_path)
+        _append_option(command, "--forced-aligner-path", request.local_aligner_path)
+        _append_option(command, "--device", request.local_device)
+        if request.local_math_mode:
+            command.append("--math-mode")
+    elif is_soniox:
         _append_option(command, "--model", request.model if request.model != DEFAULT_MODEL_ID else "")
         if request.speaker_colors:
             command.append("--speaker-colors")
@@ -247,7 +272,13 @@ def run_transcription(
         raise TranscriptionCancelledError
     paths = build_output_paths(request.srt_path)
     paths.srt.parent.mkdir(parents=True, exist_ok=True)
-    env = _child_environment(os.environ, request.api_key, request.workspace_id, request.provider)
+    env = _child_environment(
+        os.environ,
+        request.api_key,
+        request.workspace_id,
+        request.provider,
+        request.local_cache_dir,
+    )
     command = build_transcribe_command(request, executable=executable, frozen=frozen)
     process = subprocess.Popen(
         command,
@@ -370,7 +401,13 @@ def _read_process_lines(stdout: BinaryIO | TextIO | None, lines: queue.Queue[str
     lines.put(None)
 
 
-def _child_environment(parent: Mapping[str, str], api_key: str, workspace_id: str = "", provider: str = "qwen") -> dict[str, str]:
+def _child_environment(
+    parent: Mapping[str, str],
+    api_key: str,
+    workspace_id: str = "",
+    provider: str = "qwen",
+    local_cache_dir: str = "",
+) -> dict[str, str]:
     env = dict(parent)
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
@@ -381,7 +418,13 @@ def _child_environment(parent: Mapping[str, str], api_key: str, workspace_id: st
         bundled_directory = _bundled_ffmpeg_directory()
         if bundled_directory:
             _prepend_ffmpeg_path(env, str(bundled_directory))
-    if provider == "soniox":
+    if provider == "local":
+        env.pop("DASHSCOPE_API_KEY", None)
+        env.pop("DASHSCOPE_WORKSPACE_ID", None)
+        env.pop("SONIOX_API_KEY", None)
+        env.pop("PYTORCH_ENABLE_MPS_FALLBACK", None)
+        env.update(model_environment(local_cache_dir, offline=True))
+    elif provider == "soniox":
         if api_key:
             env["SONIOX_API_KEY"] = api_key
     else:

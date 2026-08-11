@@ -24,6 +24,7 @@ DEFAULT_ENV_PATH: Final = default_env_path()
 EXAMPLE_ENV_PATH: Final = ROOT / ".env.example"
 QWEN_AUDIO_MODEL_ID: Final = "qwen-audio-3.0-asr-flash-filetrans"
 QWEN3_ASR_MODEL_ID: Final = "qwen3-asr-flash-filetrans"
+LOCAL_QWEN_MODEL_ID: Final = "qwen3-asr-local"
 # qwen-audio-3.0 是最新发布的模型，作为各入口默认；旧 qwen3-asr 置底保留（后续可能移除）。
 DEFAULT_MODEL_ID: Final = QWEN_AUDIO_MODEL_ID
 
@@ -39,6 +40,7 @@ class ModelConfig:
     supports_hotwords: bool = False
     supports_vocabulary: bool = False
     languages: tuple[tuple[str, str], ...] = ()
+    kind: str = "cloud"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +56,8 @@ class ProviderConfig:
     # 常用语言代码；为空表示不过滤（全部视为常用）。
     # 开启「显示相对小众的语言」前，GUI 只展示这些。
     common_languages: tuple[str, ...] = ()
+    kind: str = "cloud"
+    requires_api_key: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +71,10 @@ class EffectiveConfig:
     show_rare_langs: bool = False
     last_model: str | None = None
     last_language: str | None = None
+    local_qwen_cache_dir: str = ""
+    local_qwen_model_path: str = ""
+    local_qwen_aligner_path: str = ""
+    local_qwen_device: str = "auto"
 
 
 REGIONS: Final[tuple[tuple[str, str], ...]] = (
@@ -258,6 +266,17 @@ SONIOX_MODELS: Final[tuple[ModelConfig, ...]] = (
     ),
 )
 
+LOCAL_QWEN_MODELS: Final[tuple[ModelConfig, ...]] = (
+    ModelConfig(
+        id=LOCAL_QWEN_MODEL_ID,
+        label="Qwen3-ASR 0.6B（本地）",
+        env_key="",
+        note="模型准备完成后完全离线；时间戳由本地 Forced Aligner 生成",
+        languages=LANGUAGES,
+        kind="local",
+    ),
+)
+
 PROVIDERS: Final[tuple[ProviderConfig, ...]] = (
     ProviderConfig(
         id="qwen",
@@ -279,6 +298,17 @@ PROVIDERS: Final[tuple[ProviderConfig, ...]] = (
         supports_speaker=True,
         multi_language=True,
         common_languages=SONIOX_COMMON_LANGUAGES,
+    ),
+    ProviderConfig(
+        id="local",
+        label="本地 QwenASR（Beta）",
+        key_url="",
+        models=LOCAL_QWEN_MODELS,
+        regions=(),
+        languages=LANGUAGES,
+        common_languages=QWEN_COMMON_LANGUAGES,
+        kind="local",
+        requires_api_key=False,
     ),
 )
 
@@ -345,6 +375,10 @@ def effective_config(path: Path = DEFAULT_ENV_PATH, environ: Mapping[str, str] |
         show_rare_langs=pick("MAW_GUI_SHOW_RARE_LANGS").strip().lower() in ("1", "true", "yes", "on"),
         last_model=pick_optional("MAW_GUI_LAST_MODEL"),
         last_language=pick_optional("MAW_GUI_LAST_LANGUAGE"),
+        local_qwen_cache_dir=pick("MAW_LOCAL_QWEN_CACHE_DIR"),
+        local_qwen_model_path=pick("MAW_LOCAL_QWEN_MODEL_PATH"),
+        local_qwen_aligner_path=pick("MAW_LOCAL_QWEN_ALIGNER_PATH"),
+        local_qwen_device=_local_device(pick("MAW_LOCAL_QWEN_DEVICE", "auto")),
     )
 
 
@@ -373,6 +407,8 @@ def provider_for_model(model_id: str) -> ProviderConfig:
 def api_key_for_provider(provider_id: str, path: Path = DEFAULT_ENV_PATH, environ: Mapping[str, str] | None = None) -> str:
     """按供应商读取 API Key（系统环境变量优先，其次 .env）。"""
     provider = provider_by_id(provider_id)
+    if not provider.requires_api_key:
+        return ""
     if not provider.models:
         return ""
     env_key = provider.models[0].env_key
@@ -431,3 +467,8 @@ def _env_key(line: str) -> str | None:
 
 def _gui_language(value: str) -> str:
     return "en" if value.strip().lower() == "en" else "zh"
+
+
+def _local_device(value: str) -> str:
+    normalized = value.strip().lower()
+    return normalized if normalized in {"auto", "mps", "cpu"} else "auto"

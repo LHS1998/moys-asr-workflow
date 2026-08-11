@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from maw.gui_web import EventPump, LauncherApi, LauncherPaths, PreflightError, _find_mose_executable, _is_ffmpeg_start_failure, _is_ffprobe_start_failure, _port, _register_mosp_association, _request_from_payload, _route_dropped_path  # noqa: E402
+from maw.gui_web import EventPump, LauncherApi, LauncherPaths, PreflightError, _available_providers, _find_mose_executable, _is_ffmpeg_start_failure, _is_ffprobe_start_failure, _port, _register_mosp_association, _request_from_payload, _route_dropped_path  # noqa: E402
 from maw.gui_workflow import TranscriptionProcessError, TranscriptionRequest, TranscriptionResult  # noqa: E402
 
 
@@ -1028,7 +1028,105 @@ class GuiWebBridgeTests(unittest.TestCase):
 
 
 @final
+class LocalQwenLauncherTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.env_path = self.root / ".env"
+        self.paths = LauncherPaths(root=self.root, env_path=self.env_path, launcher_html=self.root / "launcher.html")
+        self.api = LauncherApi(paths=self.paths, window_getter=lambda: FakeWindow())
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def test_local_launcher_provider_is_limited_to_macos_arm64(self) -> None:
+        with mock.patch("maw.gui_web.sys.platform", "darwin"), mock.patch(
+            "maw.gui_web.platform.machine", return_value="arm64"
+        ):
+            self.assertIn("local", {provider.id for provider in _available_providers()})
+        with mock.patch("maw.gui_web.sys.platform", "linux"), mock.patch(
+            "maw.gui_web.platform.machine", return_value="x86_64"
+        ):
+            self.assertNotIn("local", {provider.id for provider in _available_providers()})
+
+    def test_local_request_needs_no_api_key_and_carries_offline_settings(self) -> None:
+        media = self.root / "math.wav"
+        media.write_bytes(b"audio")
+        runtime = mock.Mock(ready=True, python_path="/runtime/bin/python", detail="ready")
+        models = mock.Mock(
+            ready=True,
+            status="ready",
+            detail="ready",
+            model_path="/models/qwen",
+            aligner_path="/models/aligner",
+        )
+        payload = {
+            "providerId": "local",
+            "modelId": "qwen3-asr-local",
+            "mediaPath": str(media),
+            "srtPath": str(self.root / "math.srt"),
+            "apiKey": "must-not-leak",
+            "localCacheDir": "/private/hf-hub",
+            "localModelPath": "/models/qwen",
+            "localAlignerPath": "/models/aligner",
+            "localDevice": "mps",
+            "localMathMode": True,
+        }
+
+        with mock.patch("maw.gui_web._local_provider_supported", return_value=True), mock.patch(
+            "maw.gui_web.active_runtime_status", return_value=runtime
+        ), mock.patch(
+            "maw.gui_web.inspect_local_models", return_value=models
+        ):
+            request = _request_from_payload(payload, self.env_path)
+
+        self.assertEqual(request.provider, "local")
+        self.assertEqual(request.api_key, "")
+        self.assertEqual(request.runtime_python, "/runtime/bin/python")
+        self.assertEqual(request.local_cache_dir, "/private/hf-hub")
+        self.assertEqual(request.local_device, "mps")
+        self.assertTrue(request.local_math_mode)
+
+    def test_save_local_settings_writes_paths_and_device_but_not_api_key(self) -> None:
+        result = self.api.save_settings({
+            "providerId": "local",
+            "modelId": "qwen3-asr-local",
+            "apiKey": "must-not-be-saved",
+            "localCacheDir": "/private/hf-hub",
+            "localModelPath": "/models/qwen",
+            "localAlignerPath": "/models/aligner",
+            "localDevice": "cpu",
+            "guiLang": "zh",
+        })
+
+        text = self.env_path.read_text(encoding="utf-8")
+        self.assertTrue(result["ok"])
+        self.assertIn("MAW_LOCAL_QWEN_CACHE_DIR=/private/hf-hub", text)
+        self.assertIn("MAW_LOCAL_QWEN_MODEL_PATH=/models/qwen", text)
+        self.assertIn("MAW_LOCAL_QWEN_ALIGNER_PATH=/models/aligner", text)
+        self.assertIn("MAW_LOCAL_QWEN_DEVICE=cpu", text)
+        self.assertNotIn("must-not-be-saved", text)
+        self.assertEqual(result["maskedApiKey"], "")
+
+
 class LauncherAssetContractTests(unittest.TestCase):
+    def test_launcher_exposes_complete_local_qwen_flow_and_math_opt_in(self) -> None:
+        html = (ROOT / "web" / "launcher" / "index.html").read_text(encoding="utf-8")
+        script = (ROOT / "web" / "launcher" / "launcher.js").read_text(encoding="utf-8")
+
+        for control in (
+            'id="installLocalRuntime"', 'id="repairLocalRuntime"', 'id="cancelLocalRuntime"',
+            'id="downloadLocalModels"', 'id="rescanLocalModels"', 'id="cancelLocalModels"',
+            'id="localCacheDir"', 'id="localModelPath"', 'id="localAlignerPath"', 'id="localDevice"',
+            'id="localMathMode"',
+        ):
+            self.assertIn(control, html)
+        self.assertNotIn('id="localMathMode" type="checkbox" checked', html)
+        self.assertIn('bridge("get_local_status"', script)
+        self.assertIn('bridge("download_local_models"', script)
+        self.assertIn("current.requiresApiKey !== false", script)
+        self.assertIn('const runtimeBroken = runtime.status === "broken";', script)
+
     def test_launcher_hero_shows_the_bundled_brand_icon(self) -> None:
         page = (ROOT / "web" / "launcher" / "index.html").read_text(encoding="utf-8")
         stylesheet = (ROOT / "web" / "launcher" / "launcher.css").read_text(encoding="utf-8")

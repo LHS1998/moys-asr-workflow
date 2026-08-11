@@ -304,6 +304,63 @@ label {
   margin-top: 0;
 }
 
+.local-qwen-panel {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+}
+
+.local-status-row,
+.local-actions,
+.local-save-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.local-status-row {
+  justify-content: space-between;
+}
+
+.local-status-row strong {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.local-status-row .hint {
+  margin-top: 5px;
+}
+
+.local-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.local-model-status-row {
+  align-items: flex-start;
+  margin-top: 12px;
+}
+
+.local-model-status-row > .hint {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.local-options-grid {
+  align-items: start;
+}
+
+.local-math-field .check-field {
+  margin-top: 18px;
+}
+
+.local-save-row {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
 .check-field {
   height: 34px;
   display: flex;

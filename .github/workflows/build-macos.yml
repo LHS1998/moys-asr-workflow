@@ -57,6 +57,16 @@ jobs:
       - name: Build MAW GUI bundle
         run: uv run --group build pyinstaller --noconfirm --clean MAW.spec
 
+      - name: Bundle arm64 uv bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          BootstrapDirectory="dist/MAW.app/Contents/MacOS/bootstrap"
+          mkdir -p "$BootstrapDirectory"
+          cp "$(command -v uv)" "$BootstrapDirectory/uv"
+          chmod +x "$BootstrapDirectory/uv"
+          file "$BootstrapDirectory/uv" | grep -q 'arm64'
+
       - name: Smoke MAW executable
         shell: bash
         run: |
@@ -66,6 +76,8 @@ jobs:
             echo "Missing $AppExe after build."
             exit 1
           fi
+          test -x "dist/MAW.app/Contents/MacOS/bootstrap/uv"
+          test -f "dist/MAW.app/Contents/Frameworks/local-runtime/generate_subtitle_local.py" || test -f "dist/MAW.app/Contents/Resources/local-runtime/generate_subtitle_local.py"
           "$AppExe" --smoke-import
           "$AppExe" --help >/dev/null
 

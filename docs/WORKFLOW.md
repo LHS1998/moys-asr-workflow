@@ -33,6 +33,29 @@ py -3.11 -m venv .venv
 
 后文的 `uv run python` 可替换为 `.\.venv\Scripts\python`。
 
+### 可选：本地 QwenASR
+
+macOS Apple Silicon 打包版在 Launcher 的「识别方式」中提供「本地 QwenASR（Beta）」：应用会在 `~/Library/Application Support/Moy/MAW/local-runtime` 创建独立 Python 3.12 环境，并把固定 revision 的主模型和 Forced Aligner 下载到 Hugging Face 标准共享缓存（通常为 `~/.cache/huggingface/hub`）。同一用户的其它 Hugging Face 工具可复用相同 blob；如需隔离，可在 Launcher 或 `MAW_LOCAL_QWEN_CACHE_DIR` 中指定私有 Hub 缓存。运行环境、模型和转写产物都不写入仓库，也不塞进 `.app`。安装、修复和下载可以取消；模型中断后再次下载会续传。
+
+模型准备完成后，转写子进程强制 Hugging Face / Transformers 离线，不读取 API Key，也不在失败时回退云端。`自动`设备优先 MPS；如果 PyTorch 明确报告 MPS 算子未实现，MAW 会停止并提示手动改选 CPU。
+
+源码方式安装锁定的可选依赖：
+
+```powershell
+uv sync --extra local
+```
+
+命令行示例：
+
+```powershell
+uv run --extra local python generate_subtitle_local.py "D:\Videos\math.mp4" `
+  --model-path "D:\Models\Qwen3-ASR-0.6B" `
+  --forced-aligner-path "D:\Models\Qwen3-ForcedAligner-0.6B" `
+  --device cpu --math-mode --json --with-waveform --no-html
+```
+
+`--math-mode` 默认关闭；开启后只保守格式化明确口述的公式，不求解，也不增加工程 schema。完整安装、固定版本、环境变量和排错说明见 [LOCAL_ASR.md](LOCAL_ASR.md)。
+
 ## 1. 配置阿里云百炼 API
 
 Qwen 与 Fun-ASR 共用同一个百炼 API Key。图形版可在遮罩输入框中填写 API Key；它只进入本次子进程环境，不会写回 `.env` 或工程文件。源码命令行方式使用下面的 `.env`：

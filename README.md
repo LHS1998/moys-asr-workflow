@@ -32,14 +32,13 @@ Moy 的 ASR 工作流由两部分组成：
 
 - `MAWxFF-Windows-x64-v*.zip`：已经捆绑 MAW 所需的 `ffmpeg.exe` 和 `ffprobe.exe`；没有 FFmpeg、或者不知道它是什么，下载这个。
 - `MAW-Windows-x64-v*.zip`：体积更小；适合已经安装 FFmpeg，并且终端能直接运行 `ffmpeg` / `ffprobe` 的用户。
-- Mac 端同理，不再赘述。
+- Mac 端同理；macOS Apple Silicon 包还提供实验性的本地 QwenASR 安装与模型下载流程，Torch 和模型不会塞进 `.app`，模型默认复用 Hugging Face 的 `~/.cache` 共享缓存。
 
 Windows 下载解压之后点击 `MAW.exe` 并运行；macOS 下载后解压并打开 `MAW.app`。
 
 ### 申请 API Key
 
-由于本地模型有一定的配置需求，做起来也更麻烦，因此 MAW 优先提供 API 转写服务。
-本地模型功能尚在[开发中](https://github.com/Moyf/moys-asr-workflow/pull/19)。
+MAW 仍默认提供配置简单、适合长音频的云端 API 转写；macOS Apple Silicon 用户也可以在「识别方式」选择「本地 QwenASR（Beta）」，按界面安装运行环境和约 3.72 GB 固定版本模型。权重默认进入 Hugging Face 标准共享缓存，也可在 Launcher 或 `.env` 中改用私有缓存。模型就绪后，本地转写不需要 API Key，也不会上传媒体或失败后改走云端。完整说明见[本地 QwenASR 文档](docs/LOCAL_ASR.md)。
 
 QwenASR 的水平如下：
 <img width="1604" height="1055" alt="image" src="https://github.com/user-attachments/assets/6c2f0272-f90b-4f2d-ae84-e2b68b173d02" />
@@ -72,18 +71,19 @@ QwenASR 的水平如下：
 
 ## 流程说明
 
-1. 在 Launcher 中打开媒体，填写 API Key 后，点击 **生成字幕和工程**——MAW 会调用对应的模型把本地视频或音频转为字幕，同时生成工程文件。
+1. 在 Launcher 中打开媒体，选择云端供应商并填写对应 API Key，或选择已准备好的本地 QwenASR，然后点击 **生成字幕和工程**。
 2. 如果你不需要精校字幕，直接用生成的 srt 字幕文件即可 🎉
 3. 生成工程后，主按钮默认启动 Server 版字幕编辑器；也可以从右侧菜单打开工程 HTML 编辑器或空白 HTML 编辑器。
 4. 操作完成后，点击右上角按钮导出你所需的 SRT 字幕或是其他附加格式。
 
 所有编辑都在本机完成。  
-转写时，脚本会把待识别媒体直接上传到你选择的阿里云百炼或 Soniox 账户；本项目没有自己的服务器、不会代管你的 API Key 或媒体。
+使用云端供应商时，脚本会把待识别媒体直接上传到你选择的阿里云百炼或 Soniox 账户；使用本地 QwenASR 时，模型准备完成后的转写强制离线。本项目没有自己的服务器、不会代管你的 API Key 或媒体。
 
 ## 概览特性
 点击查看：[3分钟速览 MAW 特性](https://www.bilibili.com/video/BV1hXum6yELT) 
 
-- 使用阿里云百炼的 QwenASR/FunASR 或者 Soniox 的 API 进行语音转录，一键生成 srt 字幕文件和 mosp 工程文件
+- 使用阿里云百炼 QwenASR/FunASR、Soniox API，或 macOS Apple Silicon 上的本地 Qwen3-ASR，一键生成 srt 字幕和 mosp 工程
+- 可选的口述数学增强把明确公式格式化为更易读的 Unicode / 线性文本，默认关闭、不求解公式
 - 自带 MAWE 字幕编辑器，支持：
   - 多行波形快速查看，点击字幕或波形可跳转
   - 可检测并移除静音空隙，播放时自动跳过，支持导出 OTIO 工程
@@ -106,23 +106,24 @@ QwenASR 的水平如下：
 > 多行波形相关特性参考了 [gap-gone](https://github.com/LiRenTech/gap-gone) 项目 ❤️  
 
 详细的使用方法、数据要求、快捷键和导出说明见 [编辑器指南](docs/EDITOR_GUIDE.md)。  
-完整步骤、常用参数与排错见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，工程文件的数据结构见 [JSON_SCHEMA.md](JSON_SCHEMA.md)。
+完整步骤、常用参数与排错见 [docs/WORKFLOW.md](docs/WORKFLOW.md)，本地推理见 [docs/LOCAL_ASR.md](docs/LOCAL_ASR.md)，工程文件的数据结构见 [JSON_SCHEMA.md](JSON_SCHEMA.md)。
 
-## 关于 API
+## 关于转写方式
 
-- 这是 **API-first** 工具，不含模型下载和本地推理引擎。
+- 云端仍是默认路径；macOS arm64 Launcher 可按需在用户目录安装独立的本地 QwenASR 运行环境，并把固定模型下载到 Hugging Face 标准共享缓存（可配置私有缓存），应用包和仓库都不包含模型权重。
 - API Key 仅读取自环境变量或本机 `.env`；`.env` 已被 Git 忽略，绝不要提交、截图或发给别人。
 - 每次转写会使用你的 Key 调用所选供应商；文件大小、数据保留与账户政策请分别查看[百炼语音识别文档](https://help.aliyun.com/zh/model-studio/asr-model/)或 [Soniox 文档](https://soniox.com/docs)。
 - 百炼 Provider 提供 `qwen3-asr-flash-filetrans`、`qwen-audio-3.0-asr-flash-filetrans` 和 `fun-asr`，支持北京与新加坡地域；北京可选填 Workspace ID 使用推荐的专属域名，新加坡必须填写。Qwen-Audio、Fun-ASR 与 Soniox 均可选说话人分离。配置项说明都在 `.env.example`。
+- 本地 Provider 只使用 Qwen3-ASR 0.6B 与 Forced Aligner，不读取 API Key；`auto` 设备优先 MPS，遇到未实现的 MPS 算子会明确提示改用 CPU，不会静默重跑。
 
 ### 费用
 
 - 本项目本身是开源项目，可免费使用；默认模型为阿里云百炼最新发布的 Qwen-Audio 3.0，也可以在 GUI 或命令行里改用同 Provider 的 Qwen3-ASR、Fun-ASR 或 Soniox。
 - 阿里云 Qwen ASR 注册后免费赠送 10 小时转录时间，超出额度后按 `0.792 元/小时` 计费，详见 [价格文档](https://help.aliyun.com/zh/model-studio/model-pricing#dbf1305ef4a69)。
 - Soniox 异步文件转写约 `$0.10/小时`，适合需要说话人分离、多语言或小语种的素材，详见 [Soniox Pricing](https://soniox.com/pricing)。
-- 如果你有不错的配置，也可以自己本地部署开源的 [QwenASR](https://github.com/QwenLM/Qwen3-ASR) 本地转录，不产生云端费用，只需要一点电费。
+- 本地 QwenASR 不产生云端转写费用，但会占用磁盘、统一内存和本机计算时间；首次模型下载约 3.72 GB。若相同 revision 已在 Hugging Face Hub 缓存中，MAW 会直接复用，不重复保存权重。
 
-😭*我说我只有一台 AMD 显卡的台式机和一台 Mac Mini 所以跑不了本地模型有懂的吗*  
+本地模式当前优先覆盖 Apple Silicon；Windows / Linux 源码环境按 QwenASR 与 PyTorch 上游支持情况自行验证。
 
 ## 致谢
 

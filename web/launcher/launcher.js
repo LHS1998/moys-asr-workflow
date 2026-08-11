@@ -117,6 +117,46 @@
     theme_dark: "Dark",
     theme_system: "Follow system"
   });
+  Object.assign(STRINGS.zh, {
+    provider: "识别方式",
+    local_runtime: "本地运行环境",
+    local_install: "安装",
+    local_repair: "修复",
+    local_download: "下载固定版本模型",
+    local_rescan: "重新扫描",
+    local_cache_dir: "模型缓存目录（可选）",
+    local_cache_hint: "留空时复用 Hugging Face 标准共享缓存；填写后下载到该私有缓存。",
+    local_model_path: "Qwen3-ASR 主模型目录",
+    local_aligner_path: "Forced Aligner 目录",
+    local_device: "设备",
+    local_device_auto: "自动（优先 MPS）",
+    local_math: "口述数学增强",
+    local_math_hint: "忠实转写，不求解；保守改善明确公式的可读性。",
+    save_local_settings: "保存本机配置",
+    cancel: "取消",
+    local_ready: "已就绪",
+    local_working: "处理中……"
+  });
+  Object.assign(STRINGS.en, {
+    provider: "Recognition method",
+    local_runtime: "Local runtime",
+    local_install: "Install",
+    local_repair: "Repair",
+    local_download: "Download pinned models",
+    local_rescan: "Rescan",
+    local_cache_dir: "Model cache directory (optional)",
+    local_cache_hint: "Leave empty to reuse the standard Hugging Face cache, or choose a private cache directory.",
+    local_model_path: "Qwen3-ASR model directory",
+    local_aligner_path: "Forced Aligner directory",
+    local_device: "Device",
+    local_device_auto: "Auto (prefer MPS)",
+    local_math: "Spoken-math formatting",
+    local_math_hint: "Faithful transcription without solving; conservatively formats explicit formulas.",
+    save_local_settings: "Save local settings",
+    cancel: "Cancel",
+    local_ready: "Ready",
+    local_working: "Working…"
+  });
   const SERVER_STARTING_TEXT = { zh: "启动中……", en: "Starting…" };
   // Launcher 暂时面向国内用户默认北京；地域和 Workspace 仍保留在请求契约中，后续可重新开放。
   const SHOW_REGIONAL_FIELDS = false;
@@ -133,6 +173,13 @@
       server_stop_not_maw: "当前端口上的进程不是 MAW 字幕编辑服务器，未执行停止。",
       server_stop_failed: "无法停止当前端口上的 MAW 字幕编辑服务器。",
       api_key_missing: "请填写 API Key，或先在 ⚙ 配置/密钥区保存。",
+      local_runtime_missing: "请先安装本地 QwenASR 运行环境。",
+      local_runtime_install_failed: (detail) => `本地运行环境安装失败：${detail || "请查看日志。"}`,
+      local_model_missing: "请下载模型，或选择完整的主模型与 Forced Aligner 目录。",
+      local_model_invalid: (detail) => `本地模型目录无效：${detail || "请重新选择。"}`,
+      local_model_download_failed: (detail) => `模型下载失败：${detail || "可重试以续传。"}`,
+      local_task_running: "本地运行环境或模型正在处理中。",
+      local_device_invalid: "设备必须是自动、MPS 或 CPU。",
       workspace_missing: "新加坡地域需要 Workspace ID。",
       context_too_long: "Qwen-Audio 上下文最多 400 个字符。",
       hotwords_file_missing: "请选择存在且为 UTF-8 编码的 .txt 热词文件。",
@@ -152,6 +199,13 @@
       server_stop_not_maw: "The current port is not used by a MAW subtitle editor server, so it was not stopped.",
       server_stop_failed: "Unable to stop the MAW subtitle editor server on the current port.",
       api_key_missing: "Enter an API Key, or save one first in Settings / API key.",
+      local_runtime_missing: "Install the local QwenASR runtime first.",
+      local_runtime_install_failed: (detail) => `Local runtime installation failed: ${detail || "check the log."}`,
+      local_model_missing: "Download the models, or select complete model and Forced Aligner directories.",
+      local_model_invalid: (detail) => `Invalid local model directory: ${detail || "choose it again."}`,
+      local_model_download_failed: (detail) => `Model download failed: ${detail || "retry to resume."}`,
+      local_task_running: "The local runtime or models are being prepared.",
+      local_device_invalid: "Device must be Auto, MPS, or CPU.",
       workspace_missing: "Singapore region requires a Workspace ID.",
       context_too_long: "Qwen-Audio context is limited to 400 characters.",
       hotwords_file_missing: "Choose an existing UTF-8 .txt hotword file.",
@@ -180,7 +234,7 @@
   const HOTWORD_WEIGHTS = new Set([1, 2, 3, 4, 5, 50]);
   const MAX_HOTWORDS = 2000;
   const MAX_SUPER_HOTWORDS = 50;
-  const state = { lang: "zh", serverRunning: false, serverStarting: false, serverProjectPath: "", running: false, result: null, config: null, srtAuto: true, testSuffixAdded: false, serverMediaOk: false, detectedServerUrl: "", dropTarget: "", theme: "system" };
+  const state = { lang: "zh", serverRunning: false, serverStarting: false, serverProjectPath: "", running: false, result: null, config: null, srtAuto: true, testSuffixAdded: false, serverMediaOk: false, detectedServerUrl: "", dropTarget: "", theme: "system", localRuntimeBusy: false, localModelsBusy: false };
   const dragState = { depth: 0 };
   let api = null;
   let prefsTimer = 0;
@@ -202,6 +256,13 @@
         showRareLangs: saved.showRareLangs || false,
         appVersion: "1.13.1-beta-5",
         stickerDir: saved.stickerDir || "",
+        localCacheDir: saved.localCacheDir || "",
+        localResolvedCacheDir: saved.localCacheDir || "~/.cache/huggingface/hub",
+        localModelPath: saved.localModelPath || "",
+        localAlignerPath: saved.localAlignerPath || "",
+        localDevice: saved.localDevice || "auto",
+        localRuntime: { status: "missing", ready: false, detail: "本地运行环境尚未安装。" },
+        localModels: { status: "missing", ready: false, modelPath: "", alignerPath: "", detail: "尚未检测到模型。" },
         providers: [
           {
             id: "qwen",
@@ -232,10 +293,25 @@
             models: [{ id: "stt-async-v5", label: "Soniox Async STT（v5）", envKey: "SONIOX_API_KEY", note: "", supportsSpeaker: true, languages: [{ id: "zh", label: "中文 / Mandarin" }, { id: "en", label: "英语 / English" }, { id: "ja", label: "日语 / Japanese" }, { id: "ko", label: "韩语 / Korean" }, { id: "fr", label: "法语 / French" }, { id: "de", label: "德语 / German" }] }],
             regions: [],
             languages: [{ id: "zh", label: "中文 / Mandarin" }, { id: "en", label: "英语 / English" }, { id: "ja", label: "日语 / Japanese" }, { id: "ko", label: "韩语 / Korean" }, { id: "fr", label: "法语 / French" }, { id: "de", label: "德语 / German" }]
+          },
+          {
+            id: "local",
+            label: "本地 QwenASR（Beta）",
+            kind: "local",
+            requiresApiKey: false,
+            keyUrl: "",
+            apiKey: "",
+            maskedApiKey: "",
+            supportsSpeaker: false,
+            multiLanguage: false,
+            commonLanguages: ["", "zh", "en"],
+            models: [{ id: "qwen3-asr-local", label: "Qwen3-ASR 0.6B（本地）", kind: "local", note: "完全离线", supportsSpeaker: false, languages: [{ id: "", label: "自动识别" }, { id: "zh", label: "中文 / Mandarin" }, { id: "en", label: "英语 / English" }] }],
+            regions: [],
+            languages: [{ id: "", label: "自动识别" }, { id: "zh", label: "中文 / Mandarin" }, { id: "en", label: "英语 / English" }]
           }
         ]
       }),
-      default_output: async ({ mediaPath, providerId, modelId, testRun }) => ({ ok: true, path: mediaPath ? mediaPath.replace(/\.[^.\\/]+$/, `${providerId === "soniox" ? ".soniox" : (modelId === "fun-asr" ? ".fun-asr" : (modelId === "qwen-audio-3.0-asr-flash-filetrans" ? ".qwen-audio" : ".qwen3-asr-api"))}${testRun ? "-test" : ""}.srt`) : "" }),
+      default_output: async ({ mediaPath, providerId, modelId, testRun }) => ({ ok: true, path: mediaPath ? mediaPath.replace(/\.[^.\\/]+$/, `${providerId === "local" ? ".qwen-asr-local" : (providerId === "soniox" ? ".soniox" : (modelId === "fun-asr" ? ".fun-asr" : (modelId === "qwen-audio-3.0-asr-flash-filetrans" ? ".qwen-audio" : ".qwen3-asr-api")))}${testRun ? "-test" : ""}.srt`) : "" }),
       choose_file: async ({ kind }) => ({ ok: true, path: kind === "json" ? "D:\\Demo\\project.json" : (kind === "hotwords" ? "D:\\Demo\\hotwords.txt" : "D:\\Demo\\clip.mp4") }),
       read_hotword_file: async () => ({ ok: true, path: "D:\\Demo\\hotwords.txt", text: "张三\n阿里云百炼\n专业术语\n" }),
       save_settings: async (payload) => { saved = { ...saved, ...payload }; return { ok: true, maskedApiKey: payload.apiKey ? "sk-…mock" : "", message: "mock saved" }; },
@@ -245,6 +321,11 @@
       check_ffmpeg: async () => ({ ok: true, found: true, directory: "D:\\FFmpeg\\bin", ffmpeg: "D:\\FFmpeg\\bin\\ffmpeg.exe", ffprobe: "D:\\FFmpeg\\bin\\ffprobe.exe" }),
       save_ffmpeg_path: async ({ path }) => ({ ok: Boolean(path), found: Boolean(path), directory: path || "", ffmpeg: path || "", ffprobe: path || "" }),
       choose_folder: async () => ({ ok: true, path: "D:\\Stickers" }),
+      get_local_status: async () => ({ ok: true, runtime: { status: "missing", ready: false, detail: "本地运行环境尚未安装。" }, models: { status: "missing", ready: false, modelPath: "", alignerPath: "", detail: "尚未检测到模型。" } }),
+      install_local_runtime: async () => ({ ok: true, installing: true }),
+      cancel_local_runtime: async () => ({ ok: true }),
+      download_local_models: async () => ({ ok: true, downloading: true }),
+      cancel_local_models: async () => ({ ok: true }),
       save_sticker_dir: async ({ path }) => { saved.stickerDir = path || ""; return { ok: Boolean(path), stickerDir: saved.stickerDir, field: path ? "" : "stickerDir", error: path ? "" : "missing" }; },
       check_server_media: async ({ jsonPath }) => ({ ok: Boolean(jsonPath), hasMedia: Boolean(jsonPath), mediaPath: "D:\\Demo\\clip.mp4", mediaExists: Boolean(jsonPath) }),
       start_server: async () => { setTimeout(() => window.MAWLauncher.onBackendEvent({ type: "log", message: "[mock] would open http://127.0.0.1:8250/ after server responds" }), 120); return { ok: true, url: "http://127.0.0.1:8250/" }; },
@@ -339,8 +420,8 @@
   function setError(field, message) { const input = $(field); const hint = $(`${field}Error`); if (input) input.classList.toggle("invalid", Boolean(message)); if (hint) { renderMessage(hint, message); hint.classList.toggle("visible", Boolean(message)); } }
   function setOutputNotice(message) { const notice = $("srtPathNotice"); if (!notice) return; renderMessage(notice, message); notice.classList.toggle("hidden", !message); }
   function mediaDropError() { const separator = state.lang === "zh" ? "、" : ", "; return t("drop_reject_media").replace("{extensions}", Array.from(MEDIA_EXTS).join(separator)); }
-  function clearErrors() { ["mediaPath", "srtPath", "apiKey", "workspaceId", "qwenAudioContext", "qwenAudioHotwords", "qwenAudioHotwordsFile", "jsonPath", "serverMediaPath", "port", "ffmpegPath", "stickerDir"].forEach((field) => setError(field, "")); }
-  function formPayload() { return { providerId: $("provider").value, modelId: $("model").value, mediaPath: $("mediaPath").value.trim(), srtPath: $("srtPath").value.trim(), apiKey: $("apiKey").value.trim(), region: $("region").value, workspaceId: $("workspaceId").value.trim(), language: languageValue(), lengthLimit: $("lengthLimit").value.trim(), qwenAudioContext: $("qwenAudioContext").value.trim(), qwenAudioHotwordsMode: $("qwenAudioHotwordsMode").value, qwenAudioHotwords: $("qwenAudioHotwords").value.trim(), qwenAudioHotwordsFile: $("qwenAudioHotwordsFile").value.trim(), qwenAudioHotwordWeight: $("qwenAudioHotwordWeight").value, testRun: $("testRun").checked, debugRaw: $("debugRaw").checked, speakerColors: $("speakerColors").checked, generateHtml: $("generateHtml").checked, guiLang: state.lang }; }
+  function clearErrors() { ["mediaPath", "srtPath", "apiKey", "workspaceId", "qwenAudioContext", "qwenAudioHotwords", "qwenAudioHotwordsFile", "localRuntime", "localModels", "localCacheDir", "localModelPath", "localAlignerPath", "localDevice", "jsonPath", "serverMediaPath", "port", "ffmpegPath", "stickerDir"].forEach((field) => setError(field, "")); }
+  function formPayload() { return { providerId: $("provider").value, modelId: $("model").value, mediaPath: $("mediaPath").value.trim(), srtPath: $("srtPath").value.trim(), apiKey: $("apiKey").value.trim(), region: $("region").value, workspaceId: $("workspaceId").value.trim(), language: languageValue(), lengthLimit: $("lengthLimit").value.trim(), qwenAudioContext: $("qwenAudioContext").value.trim(), qwenAudioHotwordsMode: $("qwenAudioHotwordsMode").value, qwenAudioHotwords: $("qwenAudioHotwords").value.trim(), qwenAudioHotwordsFile: $("qwenAudioHotwordsFile").value.trim(), qwenAudioHotwordWeight: $("qwenAudioHotwordWeight").value, localCacheDir: $("localCacheDir").value.trim(), localModelPath: $("localModelPath").value.trim(), localAlignerPath: $("localAlignerPath").value.trim(), localDevice: $("localDevice").value, localMathMode: $("localMathMode").checked, testRun: $("testRun").checked, debugRaw: $("debugRaw").checked, speakerColors: $("speakerColors").checked, generateHtml: $("generateHtml").checked, guiLang: state.lang }; }
   function serverPayload() { return { jsonPath: $("jsonPath").value.trim(), mediaPath: $("serverMediaPath").value.trim(), port: $("port").value || "8250", guiLang: state.lang }; }
   function renderServerButton() {
     const button = $("openMawe");
@@ -359,8 +440,65 @@
   function renderStickerCurrent() { $("stickerCurrent").textContent = state.config?.stickerDir || t("unset"); $("stickerDir").value = state.config?.stickerDir || ""; }
   async function saveStickerDirectory(path) { $("stickerDir").value = path; const result = await bridge("save_sticker_dir", { path }); setError("stickerDir", result.ok ? "" : errText(result.code, result.detail || result.error)); if (result.ok) { state.config.stickerDir = result.stickerDir; renderStickerCurrent(); setStatus(t("saved")); } else setStatus(errText(result.code, result.detail || result.error)); return result; }
   function renderKeyStatus() { const masked = state.config ? provider().maskedApiKey : ""; $("keyStatus").textContent = masked ? t("key_loaded").replace("{key}", masked) : t("key_empty"); }
-  function applyProvider(persistReset = false) { const current = provider(); const preferred = state.config.lastModel; const fallback = state.config.modelId || current.models[0]?.id; const modelValue = current.models.some((item) => item.id === preferred) ? preferred : (current.models.some((item) => item.id === fallback) ? fallback : current.models[0]?.id); fillSelect("model", current.models, modelValue); fillSelect("region", current.regions, state.config.region || "beijing"); applySelectedModel(persistReset); $("openKeyUrl").textContent = current.label; $("regionField").classList.toggle("hidden", !SHOW_REGIONAL_FIELDS || current.regions.length === 0); $("apiKey").value = current.apiKey || ""; renderKeyStatus(); syncWorkspace(); }
-  function applySelectedModel(persistReset = false) { const current = provider(); const model = selectedModel(); applyProviderLanguages(current, model, persistReset); $("speakerColorsField").classList.toggle("hidden", !model.supportsSpeaker); syncQwenAudioOptions(model); syncDefaultOutput(); if (persistReset) savePrefsDebounced({ modelId: model.id, language: languageValue() }); }
+  function renderLocalStatus() {
+    const runtime = state.config?.localRuntime || {};
+    const models = state.config?.localModels || {};
+    if (!state.localRuntimeBusy) $("localRuntimeStatus").textContent = runtime.detail || (runtime.ready ? t("local_ready") : errText("local_runtime_missing", ""));
+    if (!state.localModelsBusy) $("localModelsStatus").textContent = models.detail || (models.ready ? t("local_ready") : errText("local_model_missing", ""));
+    $("localCacheDir").placeholder = state.config?.localResolvedCacheDir || "~/.cache/huggingface/hub";
+    $("localModelPath").placeholder = models.modelPath || "";
+    $("localAlignerPath").placeholder = models.alignerPath || "";
+    const runtimeBroken = runtime.status === "broken";
+    $("installLocalRuntime").classList.toggle("hidden", Boolean(runtime.ready) || runtimeBroken || state.localRuntimeBusy);
+    $("repairLocalRuntime").classList.toggle("hidden", (!runtime.ready && !runtimeBroken) || state.localRuntimeBusy);
+    $("cancelLocalRuntime").classList.toggle("hidden", !state.localRuntimeBusy);
+    $("cancelLocalModels").classList.toggle("hidden", !state.localModelsBusy);
+    $("downloadLocalModels").disabled = state.localModelsBusy || state.localRuntimeBusy || !runtime.ready;
+    $("rescanLocalModels").disabled = state.localModelsBusy || state.localRuntimeBusy;
+    $("start").disabled = state.running || state.localRuntimeBusy || state.localModelsBusy;
+  }
+  async function refreshLocalStatus() {
+    const result = await bridge("get_local_status", { localCacheDir: $("localCacheDir").value.trim(), localModelPath: $("localModelPath").value.trim(), localAlignerPath: $("localAlignerPath").value.trim() });
+    if (!result.ok) { applyErrorResult(result); return result; }
+    state.config.localRuntime = result.runtime;
+    state.config.localModels = result.models;
+    state.config.localResolvedCacheDir = result.resolvedCacheDir || state.config.localResolvedCacheDir;
+    renderLocalStatus();
+    return result;
+  }
+  async function saveLocalSettings() {
+    const result = await bridge("save_settings", formPayload());
+    if (!result.ok) { applyErrorResult(result); return result; }
+    state.config.localCacheDir = $("localCacheDir").value.trim();
+    state.config.localModelPath = $("localModelPath").value.trim();
+    state.config.localAlignerPath = $("localAlignerPath").value.trim();
+    state.config.localDevice = $("localDevice").value;
+    setStatus(t("saved"));
+    return refreshLocalStatus();
+  }
+  async function chooseLocalDirectory(field) {
+    const result = await bridge("choose_folder");
+    if (!result.ok) return;
+    $(field).value = result.path || "";
+    setError(field, "");
+    await saveLocalSettings();
+  }
+  async function startLocalRuntimeInstall(repair) {
+    const result = await bridge("install_local_runtime", { repair });
+    if (!result.ok) { applyErrorResult(result); return; }
+    state.localRuntimeBusy = true;
+    $("localRuntimeStatus").textContent = t("local_working");
+    renderLocalStatus();
+  }
+  async function startLocalModelDownload() {
+    const result = await bridge("download_local_models", { localCacheDir: $("localCacheDir").value.trim() });
+    if (!result.ok) { applyErrorResult(result); return; }
+    state.localModelsBusy = true;
+    $("localModelsStatus").textContent = t("local_working");
+    renderLocalStatus();
+  }
+  function applyProvider(persistReset = false) { const current = provider(); const preferred = state.config.lastModel; const fallback = state.config.modelId || current.models[0]?.id; const modelValue = current.models.some((item) => item.id === preferred) ? preferred : (current.models.some((item) => item.id === fallback) ? fallback : current.models[0]?.id); fillSelect("model", current.models, modelValue); fillSelect("region", current.regions, state.config.region || "beijing"); const local = current.kind === "local" || current.id === "local"; $("cloudAuth").classList.toggle("hidden", local); $("localQwenPanel").classList.toggle("hidden", !local); applySelectedModel(persistReset); $("openKeyUrl").textContent = current.label; $("regionField").classList.toggle("hidden", !SHOW_REGIONAL_FIELDS || current.regions.length === 0); $("apiKey").value = local ? "" : (current.apiKey || ""); renderKeyStatus(); syncWorkspace(); if (local) void refreshLocalStatus(); }
+  function applySelectedModel(persistReset = false) { const current = provider(); const model = selectedModel(); applyProviderLanguages(current, model, persistReset); $("speakerColorsField").classList.toggle("hidden", !model.supportsSpeaker); $("debugRawField").classList.toggle("hidden", current.kind === "local" || current.id === "local"); syncQwenAudioOptions(model); syncDefaultOutput(); if (persistReset) savePrefsDebounced({ modelId: model.id, language: languageValue() }); }
   function syncQwenAudioOptions(model) { const enabled = Boolean(model?.supportsContext || model?.supportsHotwords); $("qwenAudioOptions").classList.toggle("hidden", !enabled); $("qwenAudioContextField").classList.toggle("hidden", !model?.supportsContext); $("qwenAudioHotwordsSection").classList.toggle("hidden", !model?.supportsHotwords); syncQwenAudioHotwordsMode(); }
   function renderPromptCharacterCount() { const count = Array.from($("qwenAudioContext").value).length; const counter = $("qwenAudioContextCount"); counter.textContent = t("qwen_audio_context_count").replace("{count}", String(count)); counter.classList.toggle("over-limit", count > 400); }
   function splitHotwordEntries(value, ignoreComments = false) { return String(value || "").split(/[\r\n,，;；]+/u).map((word) => word.trim()).filter((word) => word && (!ignoreComments || !word.startsWith("#"))); }
@@ -373,7 +511,7 @@
   function clearDropState() { dragState.depth = 0; state.dropTarget = ""; setDropHighlight(false); ["qwenAudioHotwords", "qwenAudioHotwordsFile", "jsonPath"].forEach((id) => $(id)?.classList.remove("drag-over")); }
   function setQwenAudioHotwordsFile(path) { if (ext(path) !== ".txt") { setError("qwenAudioHotwordsFile", errText("hotwords_file_missing", "")); return false; } $("qwenAudioHotwordsFile").value = path; setHotwordsMode("file"); setError("qwenAudioHotwordsFile", ""); return true; }
   async function loadHotwordFile(path, appendToText = false) { if (ext(path) !== ".txt") { setError("qwenAudioHotwordsFile", errText("hotwords_file_missing", "")); clearDropState(); return; } const result = await bridge("read_hotword_file", { path }); if (!result.ok) { applyErrorResult(result, false); clearDropState(); return; } if (appendToText) { const incoming = String(result.text || "").trim(); if (incoming) { const current = $("qwenAudioHotwords").value.trimEnd(); $("qwenAudioHotwords").value = current ? `${current}\n${incoming}` : incoming; } setHotwordsMode("text"); renderHotwordWarnings($("qwenAudioHotwords").value); setStatus(t("qwen_audio_hotwords_loaded")); } else { setQwenAudioHotwordsFile(result.path || path); renderHotwordWarnings(String(result.text || ""), Number($("qwenAudioHotwordWeight").value), true); } clearDropState(); }
-  function renderLanguage() { document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en"; document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); }); document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); }); document.querySelectorAll("[data-i18n-title]").forEach((node) => { node.title = t(node.dataset.i18nTitle); }); $("langToggle").textContent = t("other_language"); $("demoBadge").textContent = t("demo_mode"); renderKeyStatus(); renderStickerCurrent(); renderPromptCharacterCount(); renderHotwordWarnings(); renderServerButton(); }
+  function renderLanguage() { document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en"; document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); }); document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); }); document.querySelectorAll("[data-i18n-title]").forEach((node) => { node.title = t(node.dataset.i18nTitle); }); $("langToggle").textContent = t("other_language"); $("demoBadge").textContent = t("demo_mode"); renderKeyStatus(); renderStickerCurrent(); renderPromptCharacterCount(); renderHotwordWarnings(); renderServerButton(); renderLocalStatus(); }
   function applyProviderLanguages(current, model, persistReset = false) { const el = $("language"); const previous = el.multiple ? Array.from(el.selectedOptions).map((o) => o.value) : (el.value ? [el.value] : []); const remembered = state.config.lastLanguage; const wanted = previous.length && persistReset ? previous : (remembered !== null && remembered !== undefined ? (remembered ? remembered.split(",") : []) : [state.config.language].filter(Boolean)); el.multiple = Boolean(current.multiLanguage); $("advancedOptionsGrid").classList.toggle("single-language", !current.multiLanguage); if (current.multiLanguage) el.size = 6; else el.removeAttribute("size"); const showRare = Boolean(state.config.showRareLangs); const commons = current.commonLanguages || []; const available = model.languages?.length ? model.languages : current.languages; const visible = !showRare && commons.length ? available.filter((item) => commons.includes(item.id)) : available; fillSelect("language", visible, ""); const codes = new Set(visible.map((item) => item.id)); const restored = wanted.filter((code) => code && codes.has(code)); if (current.multiLanguage) { Array.from(el.options).forEach((o) => { o.selected = restored.includes(o.value); }); } else { el.value = restored[0] || ""; } $("languageHint").classList.toggle("hidden", !current.multiLanguage); $("languageFilterHint").classList.toggle("hidden", showRare || commons.length === 0); $("languageReset").classList.toggle("hidden", !current.multiLanguage); }
   function languageValue() { const el = $("language"); if (el.multiple) return Array.from(el.selectedOptions).map((o) => o.value).filter(Boolean).join(","); return el.value; }
   function syncWorkspace() { $("workspaceField").classList.toggle("hidden", !SHOW_REGIONAL_FIELDS || provider().regions.length === 0); }
@@ -389,7 +527,7 @@
   function setMedia(path) { $("mediaPath").value = path; setError("mediaPath", ""); setOutputNotice(""); syncFlvHints(); syncDefaultOutput(); }
   function setJsonPath(path) { $("jsonPath").value = path; setError("jsonPath", ""); if (path !== state.serverProjectPath) $("openMawe").classList.add("attention"); refreshServerMedia(); }
   function applyErrorResult(result, logDetail = true) { const message = errText(result.code, result.detail || result.error); const fieldMessage = result.code === "server_start_failed" ? t("server_start_failed_hint") : (result.code === "server_no_response" ? t("server_no_response_hint") : message); if (result.field) setError(result.field, fieldMessage); if (result.field === "port" || result.field === "serverMediaPath" || result.field === "jsonPath") expandServer(); setStatus(message); if (logDetail && (result.detail || result.error)) appendLog(`[error] ${result.code || "backend_error"}: ${result.detail || result.error}`); }
-  function validateLocal() { clearErrors(); const data = formPayload(); if (!data.mediaPath) return fail("mediaPath", errText("media_not_found", "")); if (!data.srtPath) return fail("srtPath", errText("output_missing", "")); if (!data.apiKey && !provider().apiKey) return fail("apiKey", errText("api_key_missing", "")); if (provider().regions.length > 0 && data.region === "singapore" && !data.workspaceId) return fail("workspaceId", errText("workspace_missing", "")); if (selectedModel().supportsContext && Array.from(data.qwenAudioContext).length > 400) return fail("qwenAudioContext", errText("context_too_long", "")); if (selectedModel().supportsHotwords && data.qwenAudioHotwordsMode === "file" && ext(data.qwenAudioHotwordsFile) !== ".txt") return fail("qwenAudioHotwordsFile", errText("hotwords_file_missing", "")); return true; }
+  function validateLocal() { clearErrors(); const data = formPayload(); const current = provider(); const isLocal = current.kind === "local" || current.id === "local"; if (!data.mediaPath) return fail("mediaPath", errText("media_not_found", "")); if (!data.srtPath) return fail("srtPath", errText("output_missing", "")); if (!isLocal && current.requiresApiKey !== false && !data.apiKey && !current.apiKey) return fail("apiKey", errText("api_key_missing", "")); if (isLocal && !state.config.localRuntime?.ready) return fail("localRuntime", errText("local_runtime_missing", "")); if (isLocal && !state.config.localModels?.ready) return fail("localModels", errText("local_model_missing", "")); if (current.regions.length > 0 && data.region === "singapore" && !data.workspaceId) return fail("workspaceId", errText("workspace_missing", "")); if (selectedModel().supportsContext && Array.from(data.qwenAudioContext).length > 400) return fail("qwenAudioContext", errText("context_too_long", "")); if (selectedModel().supportsHotwords && data.qwenAudioHotwordsMode === "file" && ext(data.qwenAudioHotwordsFile) !== ".txt") return fail("qwenAudioHotwordsFile", errText("hotwords_file_missing", "")); return true; }
   function fail(field, message) { setError(field, message); setStatus(message); const input = $(field); if (input && input.scrollIntoView) input.scrollIntoView({ behavior: "smooth", block: "center" }); return false; }
   function toggle(id) { $(id).classList.toggle("collapsed"); renderChevron(id); }
   function setupScrollbarFlash() {
@@ -459,14 +597,40 @@
     $("demoBadge").classList.toggle("hidden", window.MAWLauncher.backend !== "mock");
     state.config = await bridge("get_config");
     state.lang = state.config.guiLang || "zh";
+    $("localCacheDir").value = state.config.localCacheDir || "";
+    $("localModelPath").value = state.config.localModelPath || "";
+    $("localAlignerPath").value = state.config.localAlignerPath || "";
+    $("localDevice").value = ["auto", "mps", "cpu"].includes(state.config.localDevice) ? state.config.localDevice : "auto";
     fillSelect("provider", state.config.providers, state.config.providerId || "qwen");
     applyProvider(false);
     $("workspaceId").value = state.config.workspaceId || "";
-    syncWorkspace(); syncTestRun(); renderChevron("advancedCard"); renderChevron("serverCard"); renderLanguage(); refreshFfmpeg();
+    syncWorkspace(); syncTestRun(); renderChevron("advancedCard"); renderChevron("serverCard"); renderLanguage(); renderLocalStatus(); refreshFfmpeg();
     appendLog(window.MAWLauncher.backend === "real" ? "MAW launcher ready." : "[mock] Static browser demo mode enabled."); setStatus(t("ready")); await checkExistingServer();
   }
 
-  function handleBackendEvent(event) { if (event.type === "log") appendLog(event.message); if (event.type === "error") { setRunning(false); const detail = event.detail || event.message || ""; const message = event.code ? errText(event.code, detail) : detail || t("failed"); setStatus(message); appendLog(`[error] ${message}`); if (detail && detail !== message) appendLog(`[detail] ${detail}`); } if (event.type === "done") { state.result = event.result; setRunning(false); setJsonPath(event.result?.jsonPath || ""); $("openMawe").classList.add("attention"); $("openFolder").classList.remove("hidden"); syncHtmlMenu(); appendLog(t("done")); void checkExistingServer(t("done")); } if (event.type === "dropMedia" || event.type === "dropJson" || event.type === "dropHotwordFile" || event.type === "dropReject") handleRoutedDrop(event.path || ""); }
+  function handleBackendEvent(event) {
+    if (event.type === "log") appendLog(event.message);
+    if (event.type === "localRuntimeProgress") { state.localRuntimeBusy = true; $("localRuntimeStatus").textContent = event.message || t("local_working"); renderLocalStatus(); }
+    if (event.type === "localRuntimeReady") { state.localRuntimeBusy = false; state.config.localRuntime = event.runtime; renderLocalStatus(); setStatus(t("local_ready")); }
+    if (event.type === "localRuntimeCancelled") { state.localRuntimeBusy = false; void refreshLocalStatus(); }
+    if (event.type === "localModelProgress") { state.localModelsBusy = true; $("localModelsStatus").textContent = event.message || t("local_working"); renderLocalStatus(); }
+    if (event.type === "localModelsReady") { state.localModelsBusy = false; state.config.localModels = event.models; state.config.localCacheDir = $("localCacheDir").value.trim(); state.config.localResolvedCacheDir = event.resolvedCacheDir || state.config.localResolvedCacheDir; state.config.localModelPath = ""; state.config.localAlignerPath = ""; $("localModelPath").value = ""; $("localAlignerPath").value = ""; renderLocalStatus(); setStatus(t("local_ready")); }
+    if (event.type === "localModelsCancelled") { state.localModelsBusy = false; void refreshLocalStatus(); }
+    if (event.type === "error") {
+      if (event.field === "localRuntime") state.localRuntimeBusy = false;
+      if (event.field === "localModels") state.localModelsBusy = false;
+      setRunning(false);
+      renderLocalStatus();
+      const detail = event.detail || event.message || "";
+      const message = event.code ? errText(event.code, detail) : detail || t("failed");
+      setStatus(message);
+      if (event.field) setError(event.field, message);
+      appendLog(`[error] ${message}`);
+      if (detail && detail !== message) appendLog(`[detail] ${detail}`);
+    }
+    if (event.type === "done") { state.result = event.result; setRunning(false); setJsonPath(event.result?.jsonPath || ""); $("openMawe").classList.add("attention"); $("openFolder").classList.remove("hidden"); syncHtmlMenu(); appendLog(t("done")); void checkExistingServer(t("done")); }
+    if (event.type === "dropMedia" || event.type === "dropJson" || event.type === "dropHotwordFile" || event.type === "dropReject") handleRoutedDrop(event.path || "");
+  }
   window.MAWLauncher = { backend: "pending", onBackendEvent: handleBackendEvent, onBackendEvents(events) { events.forEach(handleBackendEvent); } };
 
   $("langToggle").addEventListener("click", async () => { state.lang = state.lang === "zh" ? "en" : "zh"; renderLanguage(); const result = await bridge("save_settings", formPayload()); if (!result.ok) applyErrorResult(result); });
@@ -474,6 +638,16 @@
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (state.theme === "system") applyTheme(); });
   $("homeLink").addEventListener("click", () => bridge("open_url", { url: HOME_URL }));
   $("provider").addEventListener("change", () => applyProvider(true)); $("model").addEventListener("change", () => applySelectedModel(true)); $("language").addEventListener("change", () => savePrefsDebounced({ language: languageValue() })); $("region").addEventListener("change", syncWorkspace); $("advancedToggle").addEventListener("click", () => toggle("advancedCard"));
+  $("installLocalRuntime").addEventListener("click", () => startLocalRuntimeInstall(false));
+  $("repairLocalRuntime").addEventListener("click", () => startLocalRuntimeInstall(true));
+  $("cancelLocalRuntime").addEventListener("click", async () => { await bridge("cancel_local_runtime"); $("localRuntimeStatus").textContent = t("local_working"); });
+  $("downloadLocalModels").addEventListener("click", startLocalModelDownload);
+  $("cancelLocalModels").addEventListener("click", async () => { await bridge("cancel_local_models"); $("localModelsStatus").textContent = t("local_working"); });
+  $("rescanLocalModels").addEventListener("click", refreshLocalStatus);
+  $("pickLocalCache").addEventListener("click", () => chooseLocalDirectory("localCacheDir"));
+  $("pickLocalModel").addEventListener("click", () => chooseLocalDirectory("localModelPath"));
+  $("pickLocalAligner").addEventListener("click", () => chooseLocalDirectory("localAlignerPath"));
+  $("saveLocalSettings").addEventListener("click", saveLocalSettings);
   $("testRun").addEventListener("change", syncTestRun);
   $("generateHtml").addEventListener("change", syncHtmlMenu);
   $("mediaPath").addEventListener("input", () => { setError("mediaPath", ""); setOutputNotice(""); syncFlvHints(); syncDefaultOutput(); }); $("srtPath").addEventListener("input", () => { state.srtAuto = false; state.testSuffixAdded = false; setError("srtPath", ""); setOutputNotice(""); });
@@ -481,7 +655,7 @@
   $("qwenAudioHotwordsModeText").addEventListener("click", () => { setHotwordsMode("text"); setError("qwenAudioHotwordsFile", ""); }); $("qwenAudioHotwordsModeFile").addEventListener("click", () => { setHotwordsMode("file"); setError("qwenAudioHotwordsFile", ""); }); $("pickQwenAudioHotwordsFile").addEventListener("click", async () => { const result = await bridge("choose_file", { kind: "hotwords" }); if (result.ok) await loadHotwordFile(result.path || "", false); });
   $("pickJson").addEventListener("click", async () => { const result = await bridge("choose_file", { kind: "json" }); if (result.ok) setJsonPath(result.path); });
   $("jsonPath").addEventListener("input", () => setError("jsonPath", "")); $("jsonPath").addEventListener("change", refreshServerMedia); $("pickServerMedia").addEventListener("click", async () => { const result = await bridge("choose_file", { kind: "media" }); if (result.ok) { $("serverMediaPath").value = result.path; setError("serverMediaPath", ""); syncFlvHints(); } });
-  ["apiKey", "workspaceId", "qwenAudioContext", "qwenAudioHotwords", "qwenAudioHotwordsFile", "qwenAudioHotwordWeight", "serverMediaPath", "port", "ffmpegPath", "stickerDir"].forEach((field) => { const el = $(field); el?.addEventListener("input", () => { setError(field, ""); if (field === "qwenAudioContext") renderPromptCharacterCount(); if (field === "qwenAudioHotwords") renderHotwordWarnings(); if (field === "qwenAudioHotwordWeight") renderHotwordWarnings(); if (field === "serverMediaPath") syncFlvHints(); if (field === "port") { state.detectedServerUrl = ""; renderServerButton(); } }); el?.addEventListener("change", () => { setError(field, ""); if (field === "qwenAudioHotwordWeight") renderHotwordWarnings(); if (field === "serverMediaPath") syncFlvHints(); if (field === "port") void checkExistingServer(); }); });
+  ["apiKey", "workspaceId", "qwenAudioContext", "qwenAudioHotwords", "qwenAudioHotwordsFile", "qwenAudioHotwordWeight", "localCacheDir", "localModelPath", "localAlignerPath", "localDevice", "serverMediaPath", "port", "ffmpegPath", "stickerDir"].forEach((field) => { const el = $(field); el?.addEventListener("input", () => { setError(field, ""); if (field === "qwenAudioContext") renderPromptCharacterCount(); if (field === "qwenAudioHotwords") renderHotwordWarnings(); if (field === "qwenAudioHotwordWeight") renderHotwordWarnings(); if (field === "serverMediaPath") syncFlvHints(); if (field === "port") { state.detectedServerUrl = ""; renderServerButton(); } }); el?.addEventListener("change", () => { setError(field, ""); if (field === "qwenAudioHotwordWeight") renderHotwordWarnings(); if (field === "serverMediaPath") syncFlvHints(); if (field === "port") void checkExistingServer(); }); });
   $("refreshServerStatus").addEventListener("click", async () => { $("refreshServerStatus").disabled = true; try { await checkExistingServer(); } finally { $("refreshServerStatus").disabled = false; } });
   $("openKeyUrl").addEventListener("click", () => bridge("open_url", { url: provider().keyUrl }));
   $("ffmpegHelp").addEventListener("click", () => bridge("open_url", { url: "https://ffmpeg.org/download.html" }));

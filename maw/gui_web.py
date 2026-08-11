@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import queue
 import re
 import shutil
@@ -24,6 +25,7 @@ from typing import BinaryIO, Final, final
 from maw.gui_config import DEFAULT_ENV_PATH, DEFAULT_MODEL_ID, LANGUAGES, MODELS, PROVIDERS, REGIONS, ModelConfig, ProviderConfig, api_key_for_provider, effective_config, masked_secret, model_by_label, provider_by_id, provider_for_model, save_env
 from maw.gui_platform import apply_dark_title_bar, asset_path, creationflags, startupinfo
 from maw.gui_workflow import TranscriptionProcessError, TranscriptionRequest, TranscriptionResult, _bundled_ffmpeg_directory, _child_environment, build_serve_command, default_srt_path, raw_response_path, run_transcription, unique_output_path, with_test_suffix
+from maw.local_runtime import LocalRuntimeCancelled, LocalRuntimeError, active_runtime_status, default_aligner_path, default_model_path, default_model_root, download_local_models as download_qwen_models, inspect_local_models, install_local_runtime
 from maw.media import resolve_project_media
 
 
@@ -43,6 +45,16 @@ ERROR_MESSAGES: Final[dict[str, str]] = {
     "media_not_found": "Media file does not exist.",
     "server_media_missing": "Project media is missing, unsupported, or ambiguous. Choose media manually.",
     "api_key_missing": "API key is required.",
+    "local_runtime_missing": "本地 QwenASR 运行环境尚未安装。",
+    "local_runtime_install_failed": "本地 QwenASR 运行环境安装失败。",
+    "local_runtime_cancelled": "本地 QwenASR 运行环境安装已取消。",
+    "local_model_missing": "QwenASR 主模型或 Forced Aligner 尚未就绪。",
+    "local_model_invalid": "所选本地模型目录无效或不完整。",
+    "local_model_download_failed": "本地 QwenASR 模型下载失败。",
+    "local_model_cancelled": "本地 QwenASR 模型下载已取消。",
+    "local_task_running": "本地 QwenASR 正在安装或下载。",
+    "local_device_invalid": "设备必须是 auto、mps 或 cpu。",
+    "local_platform_unsupported": "本地 QwenASR Launcher 目前仅随 macOS arm64 包提供。",
     "workspace_missing": "Workspace ID is required for Singapore region.",
     "output_missing": "SRT output path is required.",
     "ffmpeg_start_failed": "FFmpeg failed to start.",
@@ -333,6 +345,10 @@ class LauncherApi:
         self.window_getter = window_getter or _active_window
         self.cancel_event: Event | None = None
         self.worker: threading.Thread | None = None
+        self.local_runtime_cancel_event: Event | None = None
+        self.local_runtime_worker: threading.Thread | None = None
+        self.local_model_cancel_event: Event | None = None
+        self.local_model_worker: threading.Thread | None = None
         self.server_process: subprocess.Popen[str] | None = None
         self.server_log_file: BinaryIO | None = None
         self.result: TranscriptionResult | None = None
@@ -340,12 +356,23 @@ class LauncherApi:
 
     def get_config(self, _payload: Mapping[str, object] | None = None) -> dict[str, object]:
         config = effective_config(self.paths.env_path)
-        provider = provider_for_model(MODELS[0].id)
+        remembered_model = config.last_model or MODELS[0].id
+        provider = provider_for_model(remembered_model)
+        available_providers = _available_providers()
+        if provider not in available_providers:
+            provider = available_providers[0]
+        selected_model = next((item for item in provider.models if item.id == remembered_model), provider.models[0])
+        selected_api_key = api_key_for_provider(provider.id, self.paths.env_path)
+        local_models = inspect_local_models(
+            config.local_qwen_model_path,
+            config.local_qwen_aligner_path,
+            cache_dir=config.local_qwen_cache_dir,
+        )
         return {
             "providerId": provider.id,
-            "modelId": MODELS[0].id,
-            "apiKey": config.api_key,
-            "maskedApiKey": masked_secret(config.api_key),
+            "modelId": selected_model.id,
+            "apiKey": selected_api_key,
+            "maskedApiKey": masked_secret(selected_api_key),
             "region": config.region,
             "workspaceId": config.workspace_id,
             "language": config.language,
@@ -355,10 +382,17 @@ class LauncherApi:
             "showRareLangs": config.show_rare_langs,
             "lastModel": config.last_model,
             "lastLanguage": config.last_language,
-            "models": [_model_payload(item) for item in MODELS],
-            "regions": [{"id": value, "label": label} for value, label in REGIONS],
-            "languages": [{"id": value, "label": label} for value, label in LANGUAGES],
-            "providers": [_provider_payload(item, self.paths.env_path) for item in PROVIDERS],
+            "localRuntime": active_runtime_status(config.local_qwen_cache_dir).to_payload(),
+            "localModels": local_models.to_payload(),
+            "localCacheDir": config.local_qwen_cache_dir,
+            "localResolvedCacheDir": str(default_model_root(config.local_qwen_cache_dir)),
+            "localModelPath": config.local_qwen_model_path,
+            "localAlignerPath": config.local_qwen_aligner_path,
+            "localDevice": config.local_qwen_device,
+            "models": [_model_payload(item) for item in provider.models],
+            "regions": [{"id": value, "label": label} for value, label in provider.regions],
+            "languages": [{"id": value, "label": label} for value, label in provider.languages],
+            "providers": [_provider_payload(item, self.paths.env_path) for item in available_providers],
         }
 
     def default_output(self, payload: Mapping[str, object]) -> dict[str, object]:
@@ -378,18 +412,22 @@ class LauncherApi:
         }
 
     def save_settings(self, payload: Mapping[str, object]) -> dict[str, object]:
-        api_key = str(payload.get("apiKey") or "").strip()
         provider = provider_by_id(str(payload.get("providerId") or "qwen"))
+        api_key = str(payload.get("apiKey") or "").strip() if provider.requires_api_key else ""
         model_id = str(payload.get("modelId") or "")
         model = next((item for item in provider.models if model_id in (item.id, item.label)), provider.models[0] if provider.models else model_by_label(model_id))
-        updates = {
-            model.env_key: api_key,
-            "MAW_GUI_LANG": _gui_lang(payload),
-        }
+        updates = {"MAW_GUI_LANG": _gui_lang(payload)}
+        if provider.requires_api_key and model.env_key:
+            updates[model.env_key] = api_key
         if provider.id == "qwen":
             updates["DASHSCOPE_REGION"] = str(payload.get("region") or "beijing")
             updates["DASHSCOPE_DEFAULT_LANGUAGE"] = str(payload.get("language") or "")
             updates["DASHSCOPE_WORKSPACE_ID"] = str(payload.get("workspaceId") or "").strip()
+        if provider.id == "local":
+            updates["MAW_LOCAL_QWEN_CACHE_DIR"] = str(payload.get("localCacheDir") or "").strip()
+            updates["MAW_LOCAL_QWEN_MODEL_PATH"] = str(payload.get("localModelPath") or "").strip()
+            updates["MAW_LOCAL_QWEN_ALIGNER_PATH"] = str(payload.get("localAlignerPath") or "").strip()
+            updates["MAW_LOCAL_QWEN_DEVICE"] = str(payload.get("localDevice") or "auto").strip().lower()
         try:
             save_env(self.paths.env_path, updates)
         except (OSError, UnicodeError) as error:
@@ -616,9 +654,83 @@ class LauncherApi:
             return _error_result("port", "server_stop_not_maw", url)
         return _error_result("port", "server_stop_failed", url)
 
+    def get_local_status(self, payload: Mapping[str, object] | None = None) -> dict[str, object]:
+        values = payload or {}
+        config = effective_config(self.paths.env_path)
+        cache_dir = str(values.get("localCacheDir") or "").strip() if "localCacheDir" in values else config.local_qwen_cache_dir
+        model_path = str(values.get("localModelPath") or "").strip() if "localModelPath" in values else config.local_qwen_model_path
+        aligner_path = str(values.get("localAlignerPath") or "").strip() if "localAlignerPath" in values else config.local_qwen_aligner_path
+        return {
+            "ok": True,
+            "runtime": active_runtime_status(cache_dir).to_payload(),
+            "models": inspect_local_models(model_path, aligner_path, cache_dir=cache_dir).to_payload(),
+            "resolvedCacheDir": str(default_model_root(cache_dir)),
+        }
+
+    def install_local_runtime(self, payload: Mapping[str, object] | None = None) -> dict[str, object]:
+        if not _local_provider_supported():
+            return _error_result("localRuntime", "local_platform_unsupported")
+        if self.worker and self.worker.is_alive():
+            return {"ok": False, "error": "Transcription is already running."}
+        if self._local_task_running():
+            return _error_result("localRuntime", "local_task_running")
+        repair = bool((payload or {}).get("repair"))
+        self.local_runtime_cancel_event = Event()
+        self.pump.start()
+        self.local_runtime_worker = threading.Thread(
+            target=self._local_runtime_main,
+            args=(repair, self.local_runtime_cancel_event),
+            daemon=True,
+        )
+        self.local_runtime_worker.start()
+        return {"ok": True, "installing": True, "repair": repair}
+
+    def cancel_local_runtime(self, _payload: Mapping[str, object] | None = None) -> dict[str, object]:
+        if self.local_runtime_cancel_event:
+            self.local_runtime_cancel_event.set()
+        return {"ok": True}
+
+    def download_local_models(self, payload: Mapping[str, object] | None = None) -> dict[str, object]:
+        if not _local_provider_supported():
+            return _error_result("localModels", "local_platform_unsupported")
+        if self.worker and self.worker.is_alive():
+            return {"ok": False, "error": "Transcription is already running."}
+        if self._local_task_running():
+            return _error_result("localModels", "local_task_running")
+        values = payload or {}
+        config = effective_config(self.paths.env_path)
+        cache_dir = str(values.get("localCacheDir") or "").strip() if "localCacheDir" in values else config.local_qwen_cache_dir
+        runtime = active_runtime_status(cache_dir)
+        if not runtime.ready:
+            return _error_result("localRuntime", "local_runtime_missing", runtime.detail)
+        try:
+            save_env(self.paths.env_path, {
+                "MAW_LOCAL_QWEN_CACHE_DIR": cache_dir,
+                "MAW_LOCAL_QWEN_MODEL_PATH": "",
+                "MAW_LOCAL_QWEN_ALIGNER_PATH": "",
+            })
+        except (OSError, UnicodeError) as error:
+            return _error_result("localCacheDir", "config_save_failed", f"{self.paths.env_path}: {error}")
+        self.local_model_cancel_event = Event()
+        self.pump.start()
+        self.local_model_worker = threading.Thread(
+            target=self._local_model_main,
+            args=(cache_dir, self.local_model_cancel_event),
+            daemon=True,
+        )
+        self.local_model_worker.start()
+        return {"ok": True, "downloading": True}
+
+    def cancel_local_models(self, _payload: Mapping[str, object] | None = None) -> dict[str, object]:
+        if self.local_model_cancel_event:
+            self.local_model_cancel_event.set()
+        return {"ok": True}
+
     def start_transcription(self, payload: Mapping[str, object]) -> dict[str, object]:
         if self.worker and self.worker.is_alive():
             return {"ok": False, "error": "Transcription is already running."}
+        if self._local_task_running():
+            return _error_result("model", "local_task_running")
         try:
             request = _request_from_payload(payload, self.paths.env_path)
         except PreflightError as error:
@@ -689,8 +801,67 @@ class LauncherApi:
 
     def shutdown(self) -> None:
         self.cancel_transcription()
+        self.cancel_local_runtime()
+        self.cancel_local_models()
         _ = self.stop_server()
         self.pump.shutdown()
+
+    def _local_task_running(self) -> bool:
+        return bool(
+            (self.local_runtime_worker and self.local_runtime_worker.is_alive())
+            or (self.local_model_worker and self.local_model_worker.is_alive())
+        )
+
+    def _local_runtime_main(self, repair: bool, cancel_event: Event) -> None:
+        def on_event(message: str, percent: int, stage: str) -> None:
+            if cancel_event.is_set():
+                return
+            self._emit({
+                "type": "localRuntimeProgress",
+                "message": message,
+                "percent": percent,
+                "stage": stage,
+            })
+            self._emit({"type": "log", "message": f"[runtime] {message}"})
+
+        try:
+            status = install_local_runtime(on_event=on_event, cancel_event=cancel_event, repair=repair)
+            if not cancel_event.is_set():
+                self._emit({"type": "localRuntimeReady", "runtime": status.to_payload()})
+        except LocalRuntimeCancelled:
+            self._emit({"type": "localRuntimeCancelled"})
+        except (LocalRuntimeError, OSError) as error:
+            if not cancel_event.is_set():
+                self._emit({"type": "error", "code": "local_runtime_install_failed", "field": "localRuntime", "detail": str(error)})
+        finally:
+            if self.local_runtime_worker is threading.current_thread():
+                self.local_runtime_worker = None
+            self.pump.flush()
+
+    def _local_model_main(self, cache_dir: str, cancel_event: Event) -> None:
+        def on_event(message: str) -> None:
+            if not cancel_event.is_set():
+                self._emit({"type": "localModelProgress", "message": message})
+                self._emit({"type": "log", "message": message})
+
+        try:
+            status = download_qwen_models(cache_dir=cache_dir, on_event=on_event, cancel_event=cancel_event)
+            if cancel_event.is_set():
+                return
+            self._emit({
+                "type": "localModelsReady",
+                "models": status.to_payload(),
+                "resolvedCacheDir": str(default_model_root(cache_dir)),
+            })
+        except LocalRuntimeCancelled:
+            self._emit({"type": "localModelsCancelled"})
+        except (LocalRuntimeError, OSError) as error:
+            if not cancel_event.is_set():
+                self._emit({"type": "error", "code": "local_model_download_failed", "field": "localModels", "detail": str(error)})
+        finally:
+            if self.local_model_worker is threading.current_thread():
+                self.local_model_worker = None
+            self.pump.flush()
 
     def _worker_main(self, request: TranscriptionRequest, cancel_event: Event) -> None:
         child_output: list[str] = []
@@ -803,19 +974,57 @@ def _request_from_payload(payload: Mapping[str, object], env_path: Path) -> Tran
     if test_run:
         srt = with_test_suffix(srt)
     provider = provider_by_id(str(payload.get("providerId") or "qwen"))
+    if provider.kind == "local" and not _local_provider_supported():
+        raise PreflightError("provider", "local_platform_unsupported", ERROR_MESSAGES["local_platform_unsupported"])
     requested_model = str(payload.get("modelId") or "")
     model = next(
         (item for item in provider.models if requested_model in (item.id, item.label)),
         provider.models[0],
     )
-    api_key = str(payload.get("apiKey") or "").strip() or api_key_for_provider(provider.id, env_path)
+    config = effective_config(env_path)
+    api_key = "" if not provider.requires_api_key else (
+        str(payload.get("apiKey") or "").strip() or api_key_for_provider(provider.id, env_path)
+    )
     region = str(payload.get("region") or "beijing") if provider.id == "qwen" else ""
     workspace_id = str(payload.get("workspaceId") or "").strip()
     if not media_text or not media.exists():
         raise PreflightError("mediaPath", "media_not_found", "Media file does not exist.")
     if not srt_text or not srt.name:
         raise PreflightError("srtPath", "output_missing", "SRT output path is required.")
-    if not api_key:
+    local_model_path = ""
+    local_aligner_path = ""
+    local_cache_dir = ""
+    local_device = "auto"
+    runtime_python = ""
+    if provider.kind == "local":
+        local_cache_dir = (
+            str(payload.get("localCacheDir") or "").strip()
+            if "localCacheDir" in payload else config.local_qwen_cache_dir
+        )
+        configured_model_path = (
+            str(payload.get("localModelPath") or "").strip()
+            if "localModelPath" in payload else config.local_qwen_model_path
+        )
+        configured_aligner_path = (
+            str(payload.get("localAlignerPath") or "").strip()
+            if "localAlignerPath" in payload else config.local_qwen_aligner_path
+        )
+        local_model_path = configured_model_path or str(default_model_path(local_cache_dir))
+        local_aligner_path = configured_aligner_path or str(default_aligner_path(local_cache_dir))
+        local_device = str(payload.get("localDevice") or config.local_qwen_device or "auto").strip().lower()
+        if local_device not in {"auto", "mps", "cpu"}:
+            raise PreflightError("localDevice", "local_device_invalid", local_device)
+        runtime = active_runtime_status(local_cache_dir)
+        if not runtime.ready or not runtime.python_path:
+            raise PreflightError("localRuntime", "local_runtime_missing", runtime.detail)
+        models = inspect_local_models(local_model_path, local_aligner_path, cache_dir=local_cache_dir)
+        if not models.ready:
+            code = "local_model_invalid" if models.status == "invalid" else "local_model_missing"
+            raise PreflightError("localModels", code, models.detail)
+        local_model_path = models.model_path
+        local_aligner_path = models.aligner_path
+        runtime_python = runtime.python_path
+    if provider.requires_api_key and not api_key:
         raise PreflightError("apiKey", "api_key_missing", "API key is required.")
     if provider.id == "qwen" and region == "singapore" and not workspace_id:
         raise PreflightError("workspaceId", "workspace_missing", "Workspace ID is required for Singapore region.")
@@ -865,7 +1074,13 @@ def _request_from_payload(payload: Mapping[str, object], env_path: Path) -> Tran
         speaker_colors=bool(payload.get("speakerColors")) and model.supports_speaker,
         ui_language=_gui_lang(payload),
         generate_html=bool(payload.get("generateHtml")),
-        debug_raw=bool(payload.get("debugRaw")),
+        debug_raw=bool(payload.get("debugRaw")) and provider.kind != "local",
+        local_cache_dir=local_cache_dir,
+        local_model_path=local_model_path,
+        local_aligner_path=local_aligner_path,
+        local_device=local_device,
+        local_math_mode=bool(payload.get("localMathMode")) if provider.kind == "local" else False,
+        runtime_python=runtime_python,
     )
 
 
@@ -1072,7 +1287,9 @@ def _provider_payload(provider: ProviderConfig, env_path: Path) -> dict[str, obj
     return {
         "id": provider.id,
         "label": provider.label,
+        "kind": provider.kind,
         "keyUrl": provider.key_url,
+        "requiresApiKey": provider.requires_api_key,
         "apiKey": api_key,
         "maskedApiKey": masked_secret(api_key),
         "supportsSpeaker": provider.supports_speaker,
@@ -1082,6 +1299,14 @@ def _provider_payload(provider: ProviderConfig, env_path: Path) -> dict[str, obj
         "regions": [{"id": value, "label": label} for value, label in provider.regions],
         "languages": [{"id": value, "label": label} for value, label in provider.languages],
     }
+
+
+def _local_provider_supported() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def _available_providers() -> tuple[ProviderConfig, ...]:
+    return PROVIDERS if _local_provider_supported() else tuple(provider for provider in PROVIDERS if provider.kind != "local")
 
 
 def _model_payload(model: ModelConfig) -> dict[str, object]:
@@ -1094,6 +1319,7 @@ def _model_payload(model: ModelConfig) -> dict[str, object]:
         "supportsContext": model.supports_context,
         "supportsHotwords": model.supports_hotwords,
         "supportsVocabulary": model.supports_vocabulary,
+        "kind": model.kind,
         "languages": [
             {"id": value, "label": label}
             for value, label in model.languages

@@ -61,7 +61,7 @@
       <h2 id="settingsTitle" data-i18n="recognition">2️⃣ 识别设置</h2>
       <div class="provider-row">
         <div class="field provider-field">
-          <label for="provider" data-i18n="provider">语音 API 供应商</label>
+          <label for="provider" data-i18n="provider">识别方式</label>
           <select id="provider"></select>
         </div>
         <label class="check-field" for="testRun" data-i18n-title="test_run_title">
@@ -70,7 +70,7 @@
         </label>
       </div>
       <p id="testRunHint" class="hint hidden" data-i18n="test_run_override">快速测试已限定前 2 分钟</p>
-      <div class="field">
+      <div id="cloudAuth" class="field">
         <label for="apiKey" data-i18n="key">API Key</label>
         <div class="path-row key-row">
           <input id="apiKey" type="password" autocomplete="off">
@@ -79,6 +79,75 @@
         <p id="keyStatus" class="hint">未配置密钥</p>
         <p class="hint"><span data-i18n="key_hint_prefix">在</span> <button id="openKeyUrl" class="inline-link" type="button">阿里云百炼</button> <span data-i18n="key_hint_suffix">获取 API Key ↗</span></p>
         <p id="apiKeyError" class="field-error"></p>
+      </div>
+      <div id="localQwenPanel" class="local-qwen-panel hidden">
+        <div class="local-status-row">
+          <div>
+            <strong data-i18n="local_runtime">本地运行环境</strong>
+            <p id="localRuntimeStatus" class="hint">尚未检查</p>
+          </div>
+          <div class="local-actions">
+            <button id="installLocalRuntime" class="ghost" type="button" data-i18n="local_install">安装</button>
+            <button id="repairLocalRuntime" class="ghost hidden" type="button" data-i18n="local_repair">修复</button>
+            <button id="cancelLocalRuntime" class="ghost hidden" type="button" data-i18n="cancel">取消</button>
+          </div>
+        </div>
+        <p id="localRuntimeError" class="field-error"></p>
+        <div class="field">
+          <label for="localCacheDir" data-i18n="local_cache_dir">模型缓存目录（可选）</label>
+          <div class="path-row">
+            <input id="localCacheDir" type="text" autocomplete="off" placeholder="~/.cache/huggingface/hub">
+            <button id="pickLocalCache" class="ghost" type="button" data-i18n="choose_folder">选择文件夹</button>
+          </div>
+          <p class="hint" data-i18n="local_cache_hint">留空时复用 Hugging Face 标准共享缓存；填写后下载到该私有缓存。</p>
+          <p id="localCacheDirError" class="field-error"></p>
+        </div>
+        <div class="field">
+          <label for="localModelPath" data-i18n="local_model_path">Qwen3-ASR 主模型目录</label>
+          <div class="path-row">
+            <input id="localModelPath" type="text" autocomplete="off">
+            <button id="pickLocalModel" class="ghost" type="button" data-i18n="choose_folder">选择文件夹</button>
+          </div>
+          <p id="localModelPathError" class="field-error"></p>
+        </div>
+        <div class="field">
+          <label for="localAlignerPath" data-i18n="local_aligner_path">Forced Aligner 目录</label>
+          <div class="path-row">
+            <input id="localAlignerPath" type="text" autocomplete="off">
+            <button id="pickLocalAligner" class="ghost" type="button" data-i18n="choose_folder">选择文件夹</button>
+          </div>
+          <p id="localAlignerPathError" class="field-error"></p>
+        </div>
+        <div class="local-status-row local-model-status-row">
+          <p id="localModelsStatus" class="hint">尚未检查</p>
+          <div class="local-actions">
+            <button id="downloadLocalModels" class="ghost" type="button" data-i18n="local_download">下载固定版本模型</button>
+            <button id="rescanLocalModels" class="ghost" type="button" data-i18n="local_rescan">重新扫描</button>
+            <button id="cancelLocalModels" class="ghost hidden" type="button" data-i18n="cancel">取消</button>
+          </div>
+        </div>
+        <p id="localModelsError" class="field-error"></p>
+        <div class="grid-two local-options-grid">
+          <div class="field">
+            <label for="localDevice" data-i18n="local_device">设备</label>
+            <select id="localDevice">
+              <option value="auto" data-i18n="local_device_auto">自动（优先 MPS）</option>
+              <option value="mps">MPS</option>
+              <option value="cpu">CPU</option>
+            </select>
+            <p id="localDeviceError" class="field-error"></p>
+          </div>
+          <div class="field local-math-field">
+            <label class="check-field" for="localMathMode" data-i18n-title="local_math_hint">
+              <input id="localMathMode" type="checkbox">
+              <span data-i18n="local_math">口述数学增强</span>
+            </label>
+            <p class="hint" data-i18n="local_math_hint">忠实转写，不求解；保守改善明确公式的可读性。</p>
+          </div>
+        </div>
+        <div class="local-save-row">
+          <button id="saveLocalSettings" class="ghost" type="button" data-i18n="save_local_settings">保存本机配置</button>
+        </div>
       </div>
       <div id="advancedCard" class="sub-accordion collapsed">
         <button id="advancedToggle" class="accordion-header" type="button"><span class="chevron">▸</span><span data-i18n="advanced">高级选项</span></button>
